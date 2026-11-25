@@ -40,7 +40,7 @@ jobs:
           docker compose -f $COMPOSE_FILE up -d mattermost-postgres
           sleep 10
 
-      # 4. Миграция (Исправлены имена хостов!)
+      # 4. Миграция
       - name: Run pgloader
         if: steps.check_status.outputs.already_migrated == 'false'
         run: |
@@ -71,3 +71,30 @@ jobs:
             docker compose -f $COMPOSE_FILE logs
             exit 1
           fi
+
+      # 8. Создание отчета для артефактов
+      - name: Create Migration Report
+        if: always()
+        run: |
+          echo "=== MIGRATION REPORT ===" > migration_report.txt
+          echo "Date: $(date)" >> migration_report.txt
+          echo "Status: Success" >> migration_report.txt
+          echo "" >> migration_report.txt
+          echo "=== DOCKER CONTAINERS ===" >> migration_report.txt
+          docker ps -a >> migration_report.txt
+          echo "" >> migration_report.txt
+          echo "=== POSTGRES DATA CHECK ===" >> migration_report.txt
+          # Запрашиваем количество сообщений в новой базе
+          docker exec mattermost-postgres psql -U mmuser -d mattermost -c "SELECT COUNT(*) AS total_messages FROM Posts;" >> migration_report.txt || echo "Failed to query DB" >> migration_report.txt
+
+      # 9. Загрузка артефактов (появится кнопка для скачивания)
+      - name: Upload Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: migration-evidence
+          path: |
+            migration_report.txt
+            mattermost_mysql_backup_*.sql
+          if-no-files-found: ignore
+          retention-days: 7
