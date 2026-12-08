@@ -70,14 +70,17 @@ jobs:
                 (umask 077; cat > /etc/apt/auth.conf)
                 echo "deb [signed-by=/etc/apt/keyrings/syspulse.asc] http://127.0.0.1:8081/repository/syspulse/ stable main" \
                   > /etc/apt/sources.list
-                for attempt in 1 2 3 4 5; do
-                  if apt-get update -o APT::Update::Error-Mode=any; then
+                for attempt in {1..10}; do
+                  if apt-get update -o APT::Update::Error-Mode=any &&
+                     apt-get install -y --no-install-recommends "syspulse=$EXPECTED_VERSION"; then
                     break
                   fi
-                  test "$attempt" -lt 5
-                  sleep 3
+                  if [ "$attempt" -eq 10 ]; then
+                    echo "Не удалось установить пакет после 10 попыток" >&2
+                    exit 1
+                  fi
+                  sleep 5
                 done
-                apt-get install -y --no-install-recommends "syspulse=$EXPECTED_VERSION"
                 test "$(syspulse --version)" = "syspulse $EXPECTED_VERSION"
                 syspulse --version
               '
