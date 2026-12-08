@@ -1,0 +1,83 @@
+name: Practice 5 - Build and publish syspulse
+on:
+  push:
+    branches: [release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: practice5-nexus
+
+jobs:
+  package:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and inspect the Debian package
+        id: build
+        working-directory: practice5
+        shell: bash
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src \
+            golang:1.26-bookworm bash build-deb.sh
+          version=$(sed -n 's/^const Version = "\([0-9.]*\)"$/\1/p' main.go)
+          package="dist/syspulse_${version}_amd64.deb"
+          test -s "$package"
+          printf 'package=%s\nversion=%s\n' "$package" "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Save the Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: syspulse-deb
+          path: practice5/${{ steps.build.outputs.package }}
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish to Nexus APT
+        working-directory: practice5
+        shell: bash
+        env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
+          NEXUS_USER: ${{ secrets.NEXUS_USER }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+          PACKAGE: ${{ steps.build.outputs.package }}
+        run: |
+          set -euo pipefail
+          : "${NEXUS_HOST:?Set NEXUS_HOST}" "${NEXUS_USER:?Set NEXUS_USER}" "${NEXUS_PASSWORD:?Set NEXUS_PASSWORD}"
+          curl --fail-with-body --silent --show-error \
+            --user "$NEXUS_USER:$NEXUS_PASSWORD" \
+            -H 'Content-Type: multipart/form-data' --data-binary "@$PACKAGE" \
+            "http://$NEXUS_HOST:8081/repository/syspulse/"
+
+      - name: Verify signed APT installation in clean Ubuntu
+        working-directory: practice5
+        shell: bash
+        env:
+          NEXUS_USER: ${{ secrets.NEXUS_USER }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+          EXPECTED_VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          printf 'machine http://127.0.0.1:8081/repository/syspulse/\nlogin %s\npassword %s\n' \
+            "$NEXUS_USER" "$NEXUS_PASSWORD" |
+            docker run --rm -i --platform linux/amd64 --network container:nexus \
+              -e EXPECTED_VERSION \
+              -v "$PWD/syspulse-public.asc:/etc/apt/keyrings/syspulse.asc:ro" \
+              ubuntu:22.04 bash -ec '
+                (umask 077; cat > /etc/apt/auth.conf)
+                echo "deb [signed-by=/etc/apt/keyrings/syspulse.asc] http://127.0.0.1:8081/repository/syspulse/ stable main" \
+                  > /etc/apt/sources.list
+                for attempt in 1 2 3 4 5; do
+                  if apt-get update -o APT::Update::Error-Mode=any; then
+                    break
+                  fi
+                  test "$attempt" -lt 5
+                  sleep 3
+                done
+                apt-get install -y --no-install-recommends "syspulse=$EXPECTED_VERSION"
+                test "$(syspulse --version)" = "syspulse $EXPECTED_VERSION"
+                syspulse --version
+              '
